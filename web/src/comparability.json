@@ -1,0 +1,94 @@
+{
+  "_doc": "Board comparability policy. Read by `truetok audit` (CI gate) and by the web dashboard. Every receipt's model.quant must resolve to a class here; any receipt whose class differs from its board's class must have an explicit entry in `separate_rows` with a reason, and is then shown apart from the main speed chart. See PROTOCOL.md section 5.",
+  "classes": {
+    "4bit": "Nominal ~4-5 bpw weight formats. The main speed/quality boards compare only these.",
+    "sub4": "Below ~3.9 bpw. Lower VRAM, longer context, lower quality; never ranked against 4-bit rows on speed.",
+    "bf16": "Unquantized reference."
+  },
+  "sub4_below_bpw": 3.9,
+  "quant_formats": [
+    {
+      "match": "\\bbf16\\b",
+      "class": "bf16"
+    },
+    {
+      "match": "(\\d+(?:\\.\\d+)?)\\s*bpw",
+      "class": "from_bpw"
+    },
+    {
+      "match": "^(UD-)?IQ4_(XS|NL)$",
+      "class": "4bit"
+    },
+    {
+      "match": "^(UD-)?Q4_K(_[SMLX]+)?$",
+      "class": "4bit"
+    },
+    {
+      "match": "^(UD-)?Q4_0$",
+      "class": "4bit"
+    },
+    {
+      "match": "^(UD-)?(IQ[123]_.*|Q[23]_K.*)$",
+      "class": "sub4"
+    },
+    {
+      "match": "^NVFP4$",
+      "class": "4bit"
+    },
+    {
+      "match": "^MXFP4$",
+      "class": "4bit"
+    },
+    {
+      "match": "^MXFP6-NVFP4$",
+      "class": "4bit"
+    },
+    {
+      "match": "^INT4-Marlin$",
+      "class": "4bit"
+    },
+    {
+      "match": "^KF4-DenseINT8$",
+      "class": "4bit"
+    },
+    {
+      "match": "^Balanced-v3$",
+      "class": "4bit",
+      "unverified": "Strata-specific mix; effective bpw not yet confirmed with the author."
+    }
+  ],
+  "board_class": {
+    "ref": "bf16",
+    "*": "4bit"
+  },
+  "separate_rows": {
+    "rtx5090_2m/buun_exl3_kfc_5090_2m.json": {
+      "reason": "Low-VRAM build: EXL3-KFC 3.50 bpw + VBR KV (20.0 GB loaded vs 31.0 GB for the like-for-like run). Not ranked on speed against ~4.5 bpw rows; buun-llama's like-for-like row is buun_q4_5090_2m.json (UD-Q4_K_XL).",
+      "status": "low-vram"
+    },
+    "rtx3090_2m/buun_exl3_kfc_3090_2m.json": {
+      "reason": "EXL3-KFC 3.25 bpw low-VRAM build; not comparable on speed with the ~4.3 bpw rows. Re-run on UD-IQ4_XS pending.",
+      "status": "rerun-pending"
+    },
+    "rtx3090_2m/exl3_3090_2m.json": {
+      "reason": "EXL3 3.65 bpw; below the 4-bit class used by the rest of the board. Re-run at ~4.0-4.25 bpw pending.",
+      "status": "rerun-pending"
+    },
+    "rtx3090/exl3_3090_365bpw.json": {
+      "reason": "EXL3 3.65 bpw; below the 4-bit class used by the rest of the board. Re-run at ~4.0-4.25 bpw pending.",
+      "status": "rerun-pending"
+    }
+  },
+  "kv_8bit": [
+    "int8",
+    "q8",
+    "q8_0",
+    "fp8",
+    "k8v8",
+    "fp8-host"
+  ],
+  "empty_answer_outlier": {
+    "min_count": 25,
+    "board_median_max": 5
+  }
+}

@@ -17,7 +17,11 @@ export interface ReceiptRow {
   powerLimitW: number;
   model: string;
   quant: string;
-  quantTrack: "NVFP4 / FP4" | "GGUF 4-bit" | "Custom 4-bit" | "BF16";
+  quantTrack: "NVFP4 / FP4" | "GGUF 4-bit" | "Other 4-bit" | "Sub-4-bit (low VRAM)" | "BF16";
+  /** Bits per weight when the quant name states it (e.g. EXL3-3.50bpw). */
+  bpw: number | null;
+  /** Set when comparability.json declares this run not comparable with its board; shown apart from the main view. */
+  separateReason: string | null;
   kvDtype: string;
   profile: string;
   tier: "core" | "full";

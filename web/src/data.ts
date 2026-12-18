@@ -1,4 +1,8 @@
 import type { ReceiptRow } from "./types";
+import policy from "./comparability.json"; // mirror of /comparability.json (CI checks they match)
+
+const separateRows = policy.separate_rows as Record<string, { reason: string }>;
+const sub4BelowBpw = policy.sub4_below_bpw;
 
 const rawModules = import.meta.glob("./receipts/**/*.json", {
   eager: true,
@@ -169,13 +173,20 @@ export function loadReceipts(): ReceiptRow[] {
       engine.trim().toLowerCase() === "ollama" && rawModel.toLowerCase() === "qwen4:35b-a3b"
         ? "Q4_K_M (Ollama)"
         : rawQuant;
+    const bpwMatch = /(\d+(?:\.\d+)?)\s*bpw/i.exec(quant);
+    const bpw = bpwMatch ? Number(bpwMatch[1]) : null;
+    // Never label a sub-4-bit run as 4-bit: classify by stated bpw first (see comparability.json).
     const quantTrack: ReceiptRow["quantTrack"] = /\bbf16\b/i.test(quant)
       ? "BF16"
-      : /(nvfp4|fp4|mxfp4|mxfp6)/i.test(quant)
-        ? "NVFP4 / FP4"
-        : /(gguf|iq4|q4_k|q4_0|q5_k|q6_k|q8_0)/i.test(quant)
-          ? "GGUF 4-bit"
-          : "Custom 4-bit";
+      : (bpw !== null && bpw < sub4BelowBpw) || /\b(IQ[123]_|Q[23]_K)/i.test(quant)
+        ? "Sub-4-bit (low VRAM)"
+        : /(nvfp4|fp4|mxfp4|mxfp6)/i.test(quant)
+          ? "NVFP4 / FP4"
+          : /(gguf|iq4|q4_k|q4_0|q5_k|q6_k|q8_0)/i.test(quant)
+            ? "GGUF 4-bit"
+            : "Other 4-bit";
+    const boardKey = path.replace(/^\.\/receipts\//, "");
+    const separateReason = separateRows[boardKey]?.reason ?? null;
     const defaults = engineDefaults[engine.trim().toLowerCase()];
     const isQwen4 = /\bQwen4-35B-A3B\b/i.test(model);
     // Keep presentation defaults separate from the sealed receipt.
@@ -208,6 +219,8 @@ export function loadReceipts(): ReceiptRow[] {
       model,
       quant,
       quantTrack,
+      bpw,
+      separateReason,
       kvDtype: String(g(rec, "model", "kv_dtype") ?? "unknown"),
       profile: String(rec.profile ?? "default"),
       tier,

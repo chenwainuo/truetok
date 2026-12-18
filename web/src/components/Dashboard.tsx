@@ -59,7 +59,8 @@ const QUANT_TRACKS: Array<"all" | ReceiptRow["quantTrack"]> = [
   "all",
   "NVFP4 / FP4",
   "GGUF 4-bit",
-  "Custom 4-bit",
+  "Other 4-bit",
+  "Sub-4-bit (low VRAM)",
 ];
 
 function Header({
@@ -90,8 +91,11 @@ function Header({
   const scopeSource = rows.length ? rows : allRows;
   const uniqueModels = [...new Set(scopeSource.map((r) => r.model))];
   const uniqueQuants = [...new Set(scopeSource.map((r) => r.quant))];
+  const hasSub4 = scopeSource.some((r) => r.quantTrack === "Sub-4-bit (low VRAM)");
   const quantLabel =
-    uniqueQuants.length > 3 ? `4-bit native (${uniqueQuants.length} formats)` : uniqueQuants.join(" / ");
+    uniqueQuants.length > 3
+      ? `${hasSub4 ? "Mixed bit-widths" : "4-bit native"} (${uniqueQuants.length} formats)`
+      : uniqueQuants.join(" / ");
   const rigKeys = [
     ...new Set(
       scopeSource
@@ -307,11 +311,14 @@ export function Dashboard(props: Props) {
     return QUANT_TRACKS.filter((t) => t === "all" || present.has(t));
   }, [scoped]);
   const activeQuantTrack = availableQuantTracks.includes(quantTrack) ? quantTrack : "all";
+  const separateRows = useMemo(() => scoped.filter((r) => r.separateReason), [scoped]);
   const filtered = useMemo(
     () =>
       scoped.filter(
         (r) =>
-          (activeQuantTrack === "all" || r.quantTrack === activeQuantTrack) &&
+          // "All quants" shows only like-for-like rows; runs declared separate in
+          // comparability.json (e.g. sub-4-bit builds) appear only under their own track.
+          (activeQuantTrack === "all" ? !r.separateReason : r.quantTrack === activeQuantTrack) &&
           (!only || r.conforming) &&
           [
             r.engine,
@@ -360,10 +367,19 @@ export function Dashboard(props: Props) {
               aria-pressed={activeQuantTrack === t}
               onClick={() => setQuantTrack(t)}
             >
-              {t === "all" ? "All quants" : t}
+              {t === "all" ? (separateRows.length ? "Like-for-like" : "All quants") : t}
             </button>
           ))}
         </div>
+      )}
+      {activeQuantTrack === "all" && separateRows.length > 0 && (
+        <small
+          className="separateNote"
+          title={separateRows.map((r) => `${r.engine} (${r.quant}): ${r.separateReason}`).join("\n")}
+        >
+          {separateRows.length} run{separateRows.length > 1 ? "s" : ""} at a different bit-width (
+          {separateRows.map((r) => r.engine).join(", ")}) not ranked here; see their own quant tab.
+        </small>
       )}
       <label className="search">
         <Icon name="search" size={16} />

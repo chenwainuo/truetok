@@ -24,3 +24,7 @@ jobs:
           else
             echo "No committed receipts yet."
           fi
+      - name: Audit board comparability (like-for-like quants)
+        run: python3 -m truetok audit receipts/
+      - name: Web receipts mirror receipts/ exactly
+        run: diff -r receipts web/src/receipts && diff comparability.json web/src/comparability.json

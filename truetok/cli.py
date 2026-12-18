@@ -1,4 +1,4 @@
-"""Command-line interface for truetok (`run`, `compare`, `verify`, `leaderboard`)."""
+"""Command-line interface for truetok (`run`, `compare`, `verify`, `audit`, `leaderboard`)."""
 from __future__ import annotations
 
 import argparse
@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from truetok import PROTOCOL_VERSION, __version__
 from truetok.client import OpenAIClient
+from truetok.comparability import audit_receipts, load_policy
 from truetok.receipt import build_receipt, save_receipt, verify_receipt
 from truetok.render import compare_receipts_markdown, render_leaderboard_html, render_leaderboard_markdown
 from truetok.suites import (
@@ -288,6 +289,17 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     return 1 if bad else 0
 
 
+def _cmd_audit(args: argparse.Namespace) -> int:
+    policy = load_policy(Path(args.policy) if args.policy else None)
+    errors, warnings = audit_receipts(Path(args.receipts_dir), policy)
+    for w in warnings:
+        print(f"WARN {w}")
+    for e in errors:
+        print(f"FAIL {e}", file=sys.stderr)
+    print(f"[truetok] audit: {len(errors)} error(s), {len(warnings)} warning(s)")
+    return 1 if errors else 0
+
+
 def _cmd_leaderboard(args: argparse.Namespace) -> int:
     root = Path(args.receipts_dir)
     items: List[tuple[str, Dict[str, Any]]] = []
@@ -403,6 +415,11 @@ def build_parser() -> argparse.ArgumentParser:
     v = sub.add_parser("verify", help="Verify SHA-256 seal and dataset hash of receipt.json file(s)")
     v.add_argument("paths", nargs="+", help="Receipt file(s) or directories")
     v.set_defaults(func=_cmd_verify)
+
+    au = sub.add_parser("audit", help="Check that every board compares like-for-like quants (see comparability.json)")
+    au.add_argument("receipts_dir", help="receipts/ root (one sub-directory per board)")
+    au.add_argument("--policy", default="", help="Path to comparability.json (default: repo root)")
+    au.set_defaults(func=_cmd_audit)
 
     lb = sub.add_parser("leaderboard", help="Render Markdown and/or static HTML leaderboard from receipts/")
     lb.add_argument("receipts_dir", help="Directory containing verified receipt.json files")
