@@ -77,6 +77,10 @@
     "rtx3090/exl3_3090_365bpw.json": {
       "reason": "EXL3 3.65 bpw; below the 4-bit class used by the rest of the board. Re-run at ~4.0-4.25 bpw pending.",
       "status": "rerun-pending"
+    },
+    "rtx3090/tqllm_v380_tqx_m.json": {
+      "reason": "TQX_M 3.89 bpw; just below the 3.9 bpw limit of the 4-bit class, so not ranked on speed against the 4-bit rows. tqLLM's like-for-like row is tqllm_v380_ud_iq4_xs.json (UD-IQ4_XS).",
+      "status": "sub4"
     }
   },
   "kv_8bit": [
