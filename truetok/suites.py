@@ -20,6 +20,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -297,6 +298,21 @@ def _bfcl_to_openai_tools(funcs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return tools
 
 
+_BFCL_EXPR_RE = re.compile(r"^(?:lambda\s+[a-zA-Z_][a-zA-Z0-9_,\s]*:\s*)?[0-9a-zA-Z_+\-*/^().\s]+$")
+
+
+def _norm_bfcl_expr(s: str) -> Optional[str]:
+    low = s.strip().lower()
+    if not low or not _BFCL_EXPR_RE.match(low):
+        return None
+    if not any(op in low for op in "+-*/^"):
+        return None
+    low = low.replace("**", "^")
+    low = re.sub(r"\s*([+\-*/^():])\s*", r"\1", low)
+    low = re.sub(r"\s+", " ", low)
+    return low
+
+
 def _val_matches(actual: Any, allowed: List[Any]) -> bool:
     for exp in allowed:
         if actual == exp:
@@ -306,6 +322,9 @@ def _val_matches(actual: Any, allowed: List[Any]) -> bool:
                 return True
         if isinstance(actual, str) and isinstance(exp, str):
             if actual.strip().lower() == exp.strip().lower():
+                return True
+            na, ne = _norm_bfcl_expr(actual), _norm_bfcl_expr(exp)
+            if na is not None and na == ne:
                 return True
     return False
 
@@ -559,7 +578,7 @@ def run_suite_ruler(
                         {"role": "assistant", "content": r_cold.content or expected},
                         {"role": "user", "content": "Repeat that exact answer one more time to confirm."},
                     ],
-                    max_tokens=64, temperature=0.0, top_p=1.0, seed=seed + 999,
+                    max_tokens=max(64, max_tokens), temperature=0.0, top_p=1.0, seed=seed + 999,
                 )
                 entry["warm_next_turn_ttft_ms"] = round(r_warm.ttft_ms, 2)
                 entry["warm_cached_tokens"] = r_warm.cached_tokens
@@ -609,33 +628,123 @@ def _extract_boxed(text: str) -> Optional[str]:
 
 def _norm_math(s: str) -> str:
     s = s.strip().strip("$").strip()
-    s = s.replace("\\left", "").replace("\\right", "").replace("\\,", "").replace("\\!", "")
+    s = s.replace("\\left", "").replace("\\right", "")
+    for tok in ("\\,", "\\!", "\\;", "\\:", "\\ ", "\\quad", "\\qquad"):
+        s = s.replace(tok, "")
     s = s.replace("\\dfrac", "\\frac").replace("\\tfrac", "\\frac")
+    s = re.sub(r"\\frac([0-9])([0-9])", r"\\frac{\1}{\2}", s)
+    s = re.sub(r"\^\{\\circ\}", r"^\\circ", s)
+    s = re.sub(r"_\{([0-9a-zA-Z])\}", r"_\1", s)
+    s = re.sub(r"\^\{([0-9a-zA-Z])\}", r"^\1", s)
+    # Strip thousands commas on standalone numbers (avoid stripping interval/tuple commas).
+    if not any(ch in s for ch in "()[]"):
+        s = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", s)
     s = re.sub(r"\s+", "", s)
+    # Canonicalize simple numeric inline fractions (a/b) to \frac{a}{b} and hoist minus signs.
+    s = re.sub(r"(?<![a-zA-Z0-9])(\d+)/(\d+)(?![a-zA-Z0-9])", r"\\frac{\1}{\2}", s)
+    s = re.sub(r"\\frac\{-([^{}]+)\}\{([^{}]+)\}", r"-\\frac{\1}{\2}", s)
     return s
+
+
+def _split_math_unit(s: str) -> Tuple[str, str]:
+    """Split optional trailing unit (\\text{...}, \\mathrm{...}, \\mbox{...}, ^\\circ, \\%) from a normalized math string."""
+    core = s
+    if core.startswith("\\$"):
+        core = core[2:]
+    m = re.search(r"(?:\\(?:text|mathrm|mbox)\{([^{}]+)\}|(\^\\circ)|(\\%))$", core)
+    if not m:
+        return core, ""
+    unit = (m.group(1) or m.group(2) or m.group(3) or "").strip().lower()
+    return core[: m.start()], unit
+
+
+def _to_fraction(s: str) -> Optional[Fraction]:
+    """Parse exact rational from normalized math string (integer, decimal, \\frac{a}{b}, or mixed number a\\frac{b}{c})."""
+    if not s:
+        return None
+    s = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", s)
+    # Mixed number: e.g. 137\frac{1}{2} or -3\frac{1}{4}
+    mm = re.fullmatch(r"([+-]?\d+)\\frac\{(\d+)\}\{(\d+)\}", s)
+    if mm:
+        whole = int(mm.group(1))
+        num, den = int(mm.group(2)), int(mm.group(3))
+        if den == 0:
+            return None
+        sign = -1 if mm.group(1).startswith("-") else 1
+        return Fraction(whole) + sign * Fraction(num, den)
+    # Pure fraction: e.g. -\frac{3}{4} or \frac{16}{49}
+    mf = re.fullmatch(r"([+-]?)\\frac\{([+-]?\d+)\}\{([+-]?\d+)\}", s)
+    if mf:
+        den = int(mf.group(3))
+        if den == 0:
+            return None
+        val = Fraction(int(mf.group(2)), den)
+        return -val if mf.group(1) == "-" else val
+    # Plain integer or decimal
+    if re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", s):
+        try:
+            return Fraction(s)
+        except ValueError:
+            return None
+    return None
 
 
 def _grade_math500(text: str, expected: str) -> bool:
     cand = _extract_boxed(text)
     if cand is None:
-        m = re.search(r"FINAL\s*:\s*([^\n]+)", text, re.IGNORECASE)
-        cand = m.group(1).strip() if m else text.strip().splitlines()[-1] if text.strip() else ""
+        ms = re.findall(r"FINAL\s*:\s*([^\n]+)", text, re.IGNORECASE)
+        cand = ms[-1].strip() if ms else text.strip().splitlines()[-1] if text.strip() else ""
     nc, ne = _norm_math(cand), _norm_math(expected)
     if nc == ne:
         return True
+    fc, fe = _to_fraction(nc), _to_fraction(ne)
+    if fc is not None and fe is not None:
+        return fc == fe or abs(float(fc) - float(fe)) < 1e-6
+    cc, uc = _split_math_unit(nc)
+    ce, ue = _split_math_unit(ne)
+    if (uc or ue) and (not uc or not ue or uc == ue):
+        if cc == ce and cc:
+            return True
+        fcc, fee = _to_fraction(cc), _to_fraction(ce)
+        if fcc is not None and fee is not None:
+            return fcc == fee or abs(float(fcc) - float(fee)) < 1e-6
     try:
         return abs(float(nc) - float(ne)) < 1e-6
     except ValueError:
         return False
 
 
-def _grade_gpqa(text: str, expected_letter: str) -> bool:
+def _grade_mc_letter(text: str, expected_letter: str, max_letter: str) -> bool:
     exp = expected_letter.strip().upper()
-    m = re.search(r"(?:FINAL|ANSWER)\s*[:\-]?\s*\(?([A-D])\)?\b", text, re.IGNORECASE)
-    if m:
-        return m.group(1).upper() == exp
-    ms = re.findall(r"\b([A-D])\b", text.strip()[-40:])
+    rng = f"A-{max_letter}"
+    # 1. Explicit FINAL / FINAL ANSWER with separator (allow markdown bold/backticks/parens/boxed); last match wins.
+    m_final = re.findall(
+        rf"(?i:(?:\*{{0,2}}|`?)final(?:\s+answer)?(?:\*{{0,2}}|`?))\s*[:=\-]\s*(?:\*{{0,2}}|`?|\\boxed\{{|\()?([{rng}{rng.lower()}])(?:\}}|\)|\*{{0,2}}|`?)\b",
+        text,
+    )
+    if m_final:
+        return m_final[-1].upper() == exp
+    # 2. Explicit ANSWER with punctuation separator (: = -); last match wins.
+    m_ans = re.findall(
+        rf"(?i:(?:\*{{0,2}}|`?)answer(?:\*{{0,2}}|`?))\s*[:=\-]\s*(?:\*{{0,2}}|`?|\\boxed\{{|\()?([{rng}{rng.lower()}])(?:\}}|\)|\*{{0,2}}|`?)\b",
+        text,
+    )
+    if m_ans:
+        return m_ans[-1].upper() == exp
+    # 3. "answer is <UPPERCASE LETTER>" (uppercase avoids matching English article "answer is a ...").
+    m_is = re.findall(
+        rf"(?i:\banswer\s+is)\s+(?:\*{{0,2}}|`?|\\boxed\{{|\()?([{rng}])(?:\}}|\)|\*{{0,2}}|`?)\b",
+        text,
+    )
+    if m_is:
+        return m_is[-1].upper() == exp
+    # 4. Fallback: last standalone uppercase option letter near the end of the response.
+    ms = re.findall(rf"\b([{rng}])\b", text.strip()[-48:])
     return bool(ms and ms[-1].upper() == exp)
+
+
+def _grade_gpqa(text: str, expected_letter: str) -> bool:
+    return _grade_mc_letter(text, expected_letter, "D")
 
 
 def run_suite_reasoning(
@@ -837,13 +946,30 @@ def verify_ifeval_instruction(text: str, instr_id: str, kw: Dict[str, Any]) -> b
     return False
 
 
+def verify_ifeval_item(text: str, instr_ids: List[str], kws: List[Dict[str, Any]]) -> List[bool]:
+    """Verify all IFEval constraints for one item.
+
+    When combination:repeat_prompt is requested and the response begins with the repeated prompt,
+    evaluate the remaining constraints against the answer body after the repeated prompt prefix
+    so forbidden_words or keyword/format checks are not confounded by the echoed prompt itself.
+    """
+    s = (text or "").strip()
+    body = s
+    for iid, kw in zip(instr_ids, kws):
+        if iid == "combination:repeat_prompt":
+            pr = str((kw or {}).get("prompt_to_repeat") or "").strip()
+            if pr and s.lower().startswith(pr.lower()):
+                body = s[len(pr):].strip()
+            break
+    checks: List[bool] = []
+    for iid, kw in zip(instr_ids, kws):
+        target = s if iid == "combination:repeat_prompt" else body
+        checks.append(verify_ifeval_instruction(target, iid, kw))
+    return checks
+
+
 def _grade_mmlu_pro(text: str, expected_letter: str) -> bool:
-    exp = expected_letter.strip().upper()
-    m = re.search(r"(?:FINAL|ANSWER)\s*[:\-]?\s*\(?([A-J])\)?\b", text, re.IGNORECASE)
-    if m:
-        return m.group(1).upper() == exp
-    ms = re.findall(r"\b([A-J])\b", text.strip()[-48:])
-    return bool(ms and ms[-1].upper() == exp)
+    return _grade_mc_letter(text, expected_letter, "J")
 
 
 def _fetch_mmlu_pro_non_stem(per_cat: int) -> List[Dict[str, Any]]:
@@ -915,7 +1041,7 @@ def run_suite_everyday(
         )
         ids = row.get("instruction_id_list") or []
         kws = row.get("kwargs") or [{} for _ in ids]
-        checks = [verify_ifeval_instruction(r.content, iid, kw) for iid, kw in zip(ids, kws)]
+        checks = verify_ifeval_item(r.content, ids, kws)
         ok = (r.error is None) and bool(checks) and all(checks)
         if ok:
             if_pass += 1
