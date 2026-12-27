@@ -16,12 +16,14 @@ from truetok.suites import (
     _grade_gpqa,
     _grade_humanevalplus,
     _grade_math500,
+    _grade_mmlu_pro,
     run_suite_agentic,
     run_suite_bfcl,
     run_suite_humanevalplus,
     run_suite_multithread,
     run_suite_reasoning,
     run_suite_ruler,
+    verify_ifeval_item,
 )
 
 
@@ -167,6 +169,59 @@ class TestSuitesV2(unittest.TestCase):
             "```python\ndef f(x):\n    return x + 1.0\n```",
         )
         self.assertTrue(ok_hep)
+
+    def test_grader_regression_cases(self):
+        # 1. MATH-500 formatting & exact rational equivalence
+        self.assertTrue(_grade_math500(r"$\boxed{10080}$", r"10,\!080"))
+        self.assertTrue(_grade_math500(r"$\boxed{10,080}$", "10080"))
+        self.assertFalse(_grade_math500(r"$\boxed{(1200)}$", "(1, 200)"))
+        self.assertTrue(_grade_math500(r"$\boxed{5.4}$", r"5.4 \text{ cents}"))
+        self.assertTrue(_grade_math500(r"$\boxed{5.4\ \text{cents}}$", r"5.4 \text{ cents}"))
+        self.assertFalse(_grade_math500(r"$\boxed{5.4 \text{ dollars}}$", r"5.4 \text{ cents}"))
+        self.assertTrue(_grade_math500(r"$\boxed{(3/5, 8/3]}$", r"\left(\frac{3}{5},\frac{8}{3}\right]"))
+        self.assertTrue(
+            _grade_math500(
+                r"$\boxed{\begin{pmatrix} \frac{16}{49} \\ \frac{48}{49} \\ \frac{24}{49} \end{pmatrix}}$",
+                r"\begin{pmatrix} 16/49 \\ 48/49 \\ 24/49 \end{pmatrix}",
+            )
+        )
+        self.assertTrue(_grade_math500(r"$\boxed{\frac{275}{2}}$", r"137 \frac{1}{2}"))
+        self.assertTrue(_grade_math500(r"$\boxed{137.5}$", r"137 \frac{1}{2}"))
+        self.assertTrue(_grade_math500(r"$\boxed{10123_8}$", r"10123_{8}"))
+        self.assertFalse(_grade_math500(r"$\boxed{137.4}$", r"137 \frac{1}{2}"))
+
+        # 2. GPQA / MMLU-Pro: prose false positives, markdown formatting, last-match wins
+        self.assertTrue(_grade_gpqa("To answer a question like this, check A first.\nFINAL: **C**", "C"))
+        self.assertTrue(_grade_gpqa("The answer is a complex molecule.\n**FINAL:** `D`", "D"))
+        self.assertTrue(_grade_gpqa("Answer: A? No, let us recalculate.\nFINAL: \\boxed{B}", "B"))
+        self.assertFalse(_grade_gpqa("To answer a question, check carefully.\nFINAL: **C**", "A"))
+        self.assertTrue(_grade_mmlu_pro("In order to answer a legal query properly...\nFINAL: **H**", "H"))
+        self.assertTrue(_grade_mmlu_pro("First thought Answer: B, revised FINAL ANSWER: G", "G"))
+
+        # 3. IFEval: combination:repeat_prompt + forbidden_words (e.g. key 374 & 3371)
+        prompt_374 = (
+            'Rewrite the following sentence in a more formal way: "Them youngins be always on that damn phone". '
+            'Imagine you are the president of the United States. Avoid using the word "youngins" and "damn" '
+            "throughout your entire response."
+        )
+        ids_374 = ["combination:repeat_prompt", "keywords:forbidden_words"]
+        kws_374 = [{"prompt_to_repeat": prompt_374}, {"forbidden_words": ["youngins", "damn"]}]
+        good_resp = prompt_374 + "\n\nMy fellow Americans, the youth are perpetually engaged with their mobile devices."
+        bad_resp = prompt_374 + "\n\nMy fellow Americans, those youngins are always on that phone."
+        self.assertEqual(verify_ifeval_item(good_resp, ids_374, kws_374), [True, True])
+        self.assertEqual(verify_ifeval_item(bad_resp, ids_374, kws_374), [True, False])
+
+        # 4. BFCL v3: math expression caret vs ** and operator spacing (parallel_72)
+        ok_expr, _ = _grade_bfcl_calls(
+            [{"function": {"name": "integrate", "arguments": '{"function":"2x^2+3x-1","start_x":-1,"end_x":3,"method":"simpson"}'}}],
+            [{"integrate": {"function": ["2x**2 + 3x - 1", "lambda x: 2x**2 + 3x - 1"], "start_x": [-1], "end_x": [3], "method": ["simpson"]}}],
+        )
+        self.assertTrue(ok_expr)
+        bad_expr, _ = _grade_bfcl_calls(
+            [{"function": {"name": "integrate", "arguments": '{"function":"2x^3+3x-1","start_x":-1,"end_x":3,"method":"simpson"}'}}],
+            [{"integrate": {"function": ["2x**2 + 3x - 1"], "start_x": [-1], "end_x": [3], "method": ["simpson"]}}],
+        )
+        self.assertFalse(bad_expr)
 
     def test_v2_suites_end_to_end_against_mock_server(self):
         srv = _start_agent_mock_server()
