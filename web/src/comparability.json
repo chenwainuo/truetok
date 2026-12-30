@@ -77,6 +77,10 @@
     "rtx3090/exl3_3090_365bpw.json": {
       "reason": "EXL3 3.65 bpw; below the 4-bit class used by the rest of the board. Re-run at ~4.0-4.25 bpw pending.",
       "status": "rerun-pending"
+    },
+    "rtx3090_2m/amp86_3090_2m.json": {
+      "reason": "GSQ-RCO-IQ3_XXS, 3.46 bpw: below the 4-bit class used by the rest of the board, so not ranked against it. Answer reserve 768 tokens, where the rows that state one use 512.",
+      "status": "sub-4-bit"
     }
   },
   "kv_8bit": [
